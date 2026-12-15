@@ -1102,14 +1102,16 @@ static int print_items(State *s)
         if (peek(s) == ';') {
             s->pc++;
             newline = 0;
-            if (at_line_end(s) || keyword_at(s, s->pc, "ELSE")) break;
+            if (at_line_end(s) || peek(s) == ':' ||
+                keyword_at(s, s->pc, "ELSE")) break;
             continue;
         }
         if (peek(s) == ',') {
             s->pc++;
             out_str(s, "   ");
             newline = 0;
-            if (at_line_end(s) || keyword_at(s, s->pc, "ELSE")) break;
+            if (at_line_end(s) || peek(s) == ':' ||
+                keyword_at(s, s->pc, "ELSE")) break;
             continue;
         }
         newline = 1;
@@ -1178,25 +1180,39 @@ static int find_line(State *s, int target, int *out_pc)
 static void skip_to_after_next(State *s)
 {
     int depth = 1;
-    int pos = next_line_pc(s, s->pc);
+    int pos = s->pc;
+    int in_str = 0;
+    int seg_start = 0;
     while (pos < s->prog_len) {
-        int line_no, p;
-        p = scan_line_number(s, pos, &line_no);
-        while (p < s->prog_len &&
-               (s->prog[p] == ' ' || s->prog[p] == '\t'))
-            p++;
-        if (keyword_at(s, p, "FOR")) {
-            depth++;
-        } else if (keyword_at(s, p, "NEXT")) {
-            depth--;
-            if (depth == 0) {
-                s->pc = next_line_pc(s, pos);
-                s->has_jump = 1;
-                s->jump_pc = s->pc;
-                return;
+        char c = s->prog[pos];
+        if (c == '"') in_str = !in_str;
+        if (!in_str && (c == ':' || c == '\n')) {
+            seg_start = 1;
+            pos++;
+            continue;
+        }
+        if (!in_str && seg_start &&
+            c != ' ' && c != '\t' && c != '\n') {
+            seg_start = 0;
+            if (keyword_at(s, pos, "FOR")) {
+                depth++;
+            } else if (keyword_at(s, pos, "NEXT")) {
+                depth--;
+                if (depth == 0) {
+                    while (pos < s->prog_len &&
+                           s->prog[pos] != ':' &&
+                           s->prog[pos] != '\n')
+                        pos++;
+                    if (pos < s->prog_len && s->prog[pos] == ':')
+                        pos++;
+                    s->pc = pos;
+                    s->has_jump = 1;
+                    s->jump_pc = pos;
+                    return;
+                }
             }
         }
-        pos = next_line_pc(s, pos);
+        pos++;
     }
     set_error(s, "FOR WITHOUT NEXT");
 }
@@ -1509,7 +1525,14 @@ static void exec_statement(State *s)
         s->for_var[s->for_depth] = idx;
         s->for_limit[s->for_depth] = limit;
         s->for_step[s->for_depth] = step;
-        s->for_pc[s->for_depth] = next_line_pc(s, s->pc);
+        {
+            int p = s->pc;
+            while (p < s->prog_len &&
+                   (s->prog[p] == ' ' || s->prog[p] == '\t')) p++;
+            s->for_pc[s->for_depth] =
+                (p < s->prog_len && s->prog[p] == ':')
+                    ? p + 1 : next_line_pc(s, s->pc);
+        }
         s->for_line[s->for_depth] = s->current_line;
         s->for_depth++;
         return;
@@ -1738,13 +1761,29 @@ static void run_basic(State *s)
         after = scan_line_number(s, s->pc, &line_no);
         s->current_line = line_no >= 0 ? line_no : 0;
         s->pc = after;
-        s->has_jump = 0;
-        exec_statement(s);
-        if (s->error_msg || s->abort || s->done) break;
-        if (s->has_jump) {
-            s->pc = s->jump_pc;
-        } else {
-            s->pc = next_line_pc(s, s->pc);
+        {
+            int line_end = next_line_pc(s, s->pc);
+            for (;;) {
+                s->has_jump = 0;
+                exec_statement(s);
+                if (s->error_msg || s->abort || s->done) break;
+                if (s->has_jump) {
+                    if (s->jump_pc >= after &&
+                        s->jump_pc < line_end) {
+                        s->pc = s->jump_pc;
+                        continue;
+                    }
+                    s->pc = s->jump_pc;
+                    break;
+                }
+                skip_spaces(s);
+                if (s->pc < s->prog_len && s->prog[s->pc] == ':') {
+                    s->pc++;
+                    continue;
+                }
+                s->pc = next_line_pc(s, s->pc);
+                break;
+            }
         }
         s->stmt_count++;
         if (s->stmt_count >= 100) {
@@ -2228,7 +2267,7 @@ static void cf_draw_list(State *s, char names[][13], int count,
     s->out_x = 2;
     s->out_y = 0;
     s->no_page = 1;
-    out_str(s, "CF BASIC v35");
+    out_str(s, "CF BASIC v36");
     for (i = 0; i < CF_PAGE && start + i < count; i++) {
         s->out_x = 8;
         s->out_y = 16 + i * 11;
