@@ -32,8 +32,11 @@ CFカードのBASICフォルダにある.TXT/.BASファイルを
    中断できます。
 
 BASICフォルダがない場合は、CFカードのルートにある
-BASIC.TXTを実行します。CFカードやファイルがない場合は
-DIRECT MODEだけ使えます。
+BASIC.TXTを実行します。
+
+ファイル一覧の「[Run Memo Program]」を選ぶと、
+メモ帳の中で1行目がBASIC（またはREM BASIC）のメモを
+実行します。CFカードがない機種でも使えます。
 
 ## 言語仕様
 整数BASICです。小数と文字列変数は使えません。

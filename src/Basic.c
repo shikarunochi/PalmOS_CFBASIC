@@ -2267,17 +2267,20 @@ static void cf_draw_list(State *s, char names[][13], int count,
     s->out_x = 2;
     s->out_y = 0;
     s->no_page = 1;
-    out_str(s, "CF BASIC v36");
-    for (i = 0; i < CF_PAGE && start + i < count; i++) {
+    out_str(s, "CF BASIC v38");
+    for (i = 0; i < CF_PAGE && start + i < count + 1; i++) {
         s->out_x = 8;
         s->out_y = 16 + i * 11;
         out_int(s, start + i + 1);
         out_str(s, ". ");
-        out_str(s, names[start + i]);
+        if (start + i < count)
+            out_str(s, names[start + i]);
+        else
+            out_str(s, "[Run Memo Program]");
     }
     s->out_x = 2;
     s->out_y = 149;
-    if (count > CF_PAGE) {
+    if (count + 1 > CF_PAGE) {
         palm_draw_chars("[PREV]", 6, 8, 149);
         palm_draw_chars("[NEXT]", 6, 120, 149);
     }
@@ -2297,7 +2300,7 @@ static int cf_select_file(State *s, char names[][13], int count)
     return -1;
 #else
     int page = 0;
-    int pages = (count + CF_PAGE - 1) / CF_PAGE;
+    int pages = (count + 1 + CF_PAGE - 1) / CF_PAGE;
     cf_draw_list(s, names, count, page);
     for (;;) {
         int type, x, y;
@@ -2324,6 +2327,7 @@ static int cf_select_file(State *s, char names[][13], int count)
             if (y >= 16 && y < 16 + CF_PAGE * 11) {
                 int idx = page * CF_PAGE + (y - 16) / 11;
                 if (idx < count) return idx;
+                if (idx == count) return -3; /* memo */
             }
             continue;
         }
@@ -2762,6 +2766,87 @@ static int cf_file_menu(State *s, const char *name)
  * 2. Otherwise try BASIC.TXT in the root.
  * Returns 1 = loaded, 0 = nothing on CF, -1 = user exited.
  * Sets *from_list when the program came from the list. */
+
+/* Load the first Memo Pad memo whose first line is BASIC
+ * (or REM BASIC).  Returns 1 when loaded. */
+static int load_memo_program(State *s)
+{
+#ifdef HOST_TEST
+    (void)s;
+    return 0;
+#else
+    void *db = palm_open_memo_db();
+    int n, i, loaded = 0;
+    if (!db) return 0;
+    n = palm_num_records(db);
+    for (i = 0; i < n && !loaded; i++) {
+        void *h = palm_query_record(db, i);
+        char *text;
+        int size, pos, len;
+        if (!h) continue;
+        text = (char *)palm_handle_lock(h);
+        if (!text) continue;
+        size = palm_ptr_size(text);
+        /* First line must be BASIC or REM BASIC. */
+        pos = 0;
+        while (pos < size && (text[pos] == ' ' ||
+               text[pos] == '\t')) pos++;
+        if (pos + 3 <= size &&
+            (text[pos] == 'R' || text[pos] == 'r') &&
+            (text[pos+1] == 'E' || text[pos+1] == 'e') &&
+            (text[pos+2] == 'M' || text[pos+2] == 'm')) {
+            pos += 3;
+            while (pos < size && (text[pos] == ' ' ||
+                   text[pos] == '\t')) pos++;
+        }
+        if (pos + 5 <= size &&
+            (text[pos] == 'B' || text[pos] == 'b') &&
+            (text[pos+1] == 'A' || text[pos+1] == 'a') &&
+            (text[pos+2] == 'S' || text[pos+2] == 's') &&
+            (text[pos+3] == 'I' || text[pos+3] == 'i') &&
+            (text[pos+4] == 'C' || text[pos+4] == 'c') &&
+            (pos + 5 >= size || text[pos+5] == '\n' ||
+             text[pos+5] == '\r' || text[pos+5] == ' ' ||
+             text[pos+5] == '\t' || text[pos+5] == 0)) {
+            while (pos < size && text[pos] != '\n') pos++;
+            if (pos < size) pos++;
+            len = size - pos;
+            while (len > 0 && text[pos + len - 1] == 0) len--;
+            if (len >= PROG_SIZE) len = PROG_SIZE - 1;
+            {
+                int j;
+                for (j = 0; j < len; j++)
+                    s->prog[j] = text[pos + j];
+            }
+            s->prog[len] = 0;
+            s->prog_len = len;
+            loaded = 1;
+        }
+        palm_handle_unlock(h);
+    }
+    palm_close_db(db);
+    return loaded;
+#endif
+}
+
+static void show_no_memo(State *s)
+{
+#ifdef HOST_TEST
+    (void)s;
+#else
+    palm_erase_screen();
+    s->no_page = 1;
+    s->out_x = 2;
+    s->out_y = 60;
+    out_str(s, "NO BASIC MEMO");
+    s->out_x = 2;
+    s->out_y = 80;
+    out_str(s, "TAP: BACK");
+    s->no_page = 0;
+    wait_tap(s);
+#endif
+}
+
 static int load_cf_program(State *s, int *from_list)
 {
     unsigned short ref;
@@ -2769,7 +2854,29 @@ static int load_cf_program(State *s, int *from_list)
     int count, i, handle, loaded = 0;
     const char *paths[4];
     *from_list = 0;
-    if (!cf_open_lib(&ref)) return 0;
+    if (!cf_open_lib(&ref)) {
+        /* No CF: memo and direct mode only. */
+        for (;;) {
+            int sel = cf_select_file(s, names, 0);
+            if (sel == -2) {
+                cf_direct_mode(s);
+                if (s->abort) return -1;
+                init_state(s);
+                continue;
+            }
+            if (sel == -3) {
+                if (load_memo_program(s)) {
+                    *from_list = 1;
+                    return 1;
+                }
+                if (s->abort) return -1;
+                show_no_memo(s);
+                if (s->abort) return -1;
+                continue;
+            }
+            return -1;
+        }
+    }
     count = cf_list_files(ref, "A:\\BASIC\\", names, 0);
     if (count == 0)
         count = cf_list_files(ref, "\\BASIC\\", names, 0);
@@ -2800,6 +2907,23 @@ static int load_cf_program(State *s, int *from_list)
                     return -1;
                 }
                 init_state(s);
+                continue;
+            }
+            if (sel == -3) {
+                if (load_memo_program(s)) {
+                    *from_list = 1;
+                    cf_close_lib(ref);
+                    return 1;
+                }
+                if (s->abort) {
+                    cf_close_lib(ref);
+                    return -1;
+                }
+                show_no_memo(s);
+                if (s->abort) {
+                    cf_close_lib(ref);
+                    return -1;
+                }
                 continue;
             }
             if (sel < 0) {
